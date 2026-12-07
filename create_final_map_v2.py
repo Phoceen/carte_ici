@@ -4,8 +4,38 @@ from folium import FeatureGroup
 from folium.plugins import Search, Geocoder
 import json
 import math
+import os
 import re
 import branca
+
+# ---------------------------------------------------------------------------
+# Fond de carte
+# Depuis fin août 2026, les tuiles CARTO (basemaps.cartocdn.com) sans clé
+# sont servies avec un filigrane « API KEY REQUIRED ». Deux options :
+#   1. (défaut, sans clé) Esri World Light Gray Canvas : gratuit, sans compte,
+#      rendu gris clair proche de Positron.
+#   2. CARTO Positron avec clé : mettre CARTO_BASEMAPS_KEY=... dans .env
+#      (clé gratuite, sans compte : https://carto.com/basemaps/apikey/).
+# ---------------------------------------------------------------------------
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
+CARTO_BASEMAPS_KEY = os.environ.get('CARTO_BASEMAPS_KEY', '').strip()
+
+if CARTO_BASEMAPS_KEY:
+    BASEMAP_TILES = (
+        'https://basemaps.cartocdn.com/rastertiles/light_all/{z}/{x}/{y}{r}.png'
+        f'?key={CARTO_BASEMAPS_KEY}'
+    )
+    BASEMAP_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
+    BASEMAP_MAX_ZOOM = 20
+else:
+    BASEMAP_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}'
+    BASEMAP_ATTR = 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ'
+    BASEMAP_MAX_ZOOM = 16
 
 # Fonction pour retirer les numéros de téléphone
 def remove_phone(text):
@@ -308,7 +338,9 @@ m = folium.Map(location=[46.6, 2.5], zoom_start=6, tiles=None)
 
 # Ajouter le tile layer avec un nom personnalisé
 folium.TileLayer(
-    tiles='cartodbpositron',
+    tiles=BASEMAP_TILES,
+    attr=BASEMAP_ATTR,
+    max_zoom=BASEMAP_MAX_ZOOM,
     name='🎛️ Zones',
     control=True
 ).add_to(m)
