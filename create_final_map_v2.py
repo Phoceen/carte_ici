@@ -1,12 +1,13 @@
 import pandas as pd
 import folium
 from folium import FeatureGroup
-from folium.plugins import Search, Geocoder
+from folium.plugins import Geocoder
+import copy
 import json
 import math
 import os
 import re
-import branca
+# Import branca supprimé - non utilisé
 
 # ---------------------------------------------------------------------------
 # Fond de carte
@@ -48,34 +49,7 @@ def remove_phone(text):
     text = re.sub(r'\d{2}\s\d{2}\s\d{2}\s\d{2}\s\d{2}', '', text)
     return text.strip()
 
-# Fonction pour créer des styles avec survol
-def create_hover_style(base_color, duration):
-    return f"""
-    function(feature) {{
-        return {{
-            fillColor: '{base_color}',
-            color: '#000000',
-            weight: {STYLES[duration]['weight']},
-            fillOpacity: {STYLES[duration]['fillOpacity']},
-            dashArray: '{STYLES[duration]['dashArray'] or ''}',
-            className: 'isochrone-{duration}'
-        }};
-    }}
-    """
-
-def create_highlight_style(base_color, duration):
-    return f"""
-    function(feature) {{
-        return {{
-            fillColor: '{base_color}',
-            color: '#FF0000',
-            weight: {STYLES[duration]['weight'] + 2},
-            fillOpacity: {min(STYLES[duration]['fillOpacity'] + 0.3, 0.8)},
-            dashArray: '',
-            className: 'isochrone-highlight'
-        }};
-    }}
-    """
+# Fonctions supprimées - utilisation directe des styles dans folium.GeoJson
 
 # Lire les données avec les coordonnées Google Maps précises
 df = pd.read_csv('Clean_data/stations_updated_coordinates.csv', sep=';')
@@ -128,8 +102,14 @@ COLORS = {
     'Sud Ouest': '#ff7f00',
     'Sud Med': '#f0e130',
     'Paris': '#a65628',
-    'RER': '#999999'
+    'RER': '#999999',
+    'Brigadier': '#00a3a3'
 }
+
+# Catégorie « Brigadier » : couche transverse qui reprend, dans sa propre
+# couleur, les isochrones (30min → 2h) d'une sélection de stations ICI.
+BRIGADIER_STATIONS = ['ici Paris ', 'ici Occitanie']   # Paris, Toulouse
+BRIGADIER_COLOR = COLORS['Brigadier']
 
 # Correspondance entre les anciens noms (dans le CSV) et les nouveaux noms
 TERRITOIRE_MAPPING = {
@@ -370,6 +350,15 @@ for duration in ['30', '60', '90', '120']:
         show=(duration in ['30', '60'])  # Afficher seulement 30min et 1h par défaut
     )
 
+# Groupe séparé pour les Brigadiers par durée (masqué par défaut pour ne pas
+# se superposer aux isochrones ICI de Paris et Toulouse)
+brigadier_duration_groups = {}
+for duration in ['30', '60', '90', '120']:
+    brigadier_duration_groups[duration] = FeatureGroup(
+        name=f'🪖 Brigadier - {DURATION_LABELS[duration]}',
+        show=False
+    )
+
 # Trier les stations par territoire puis par nom
 df_sorted = df.sort_values(['Territoire', 'Nom_Station'])
 
@@ -427,16 +416,14 @@ for idx, row in df_sorted.iterrows():
                     'weight': STYLES[d]['weight'],
                     'fillOpacity': STYLES[d]['fillOpacity'],
                     'dashArray': STYLES[d]['dashArray'],
-                    'interactive': True,
-                    'className': f'isochrone-{d}min-{station.replace(" ", "-").replace("(", "").replace(")", "")}'
+                    'interactive': True
                 },
                 highlight_function=lambda x, c=color, d=duration: {
                     'fillColor': c,
                     'color': '#FF4444',
                     'weight': STYLES[d]['weight'] + 3,
                     'fillOpacity': min(STYLES[d]['fillOpacity'] + 0.4, 0.9),
-                    'dashArray': None,
-                    'className': f'isochrone-highlight-{d}min'
+                    'dashArray': None
                 },
                 tooltip=folium.Tooltip(
                     tooltip_text, 
@@ -454,12 +441,48 @@ for idx, row in df_sorted.iterrows():
             else:
                 geojson.add_to(ici_duration_groups[duration])
 
+            # Copie dans la couche Brigadier pour les stations concernées
+            if station in BRIGADIER_STATIONS:
+                brig_tooltip = f"Brigadier {short_name} - {DURATION_LABELS[duration]}"
+                brig_popup = f"""
+                <div style="width:200px; text-align:center;">
+                    <h4 style="margin:5px 0; color:{BRIGADIER_COLOR}">🪖 Brigadier {short_name}</h4>
+                    <p style="margin:5px 0;"><b>Station de rattachement:</b> {short_name}</p>
+                    <p style="margin:5px 0;"><b>Couverture:</b> {DURATION_LABELS[duration]}</p>
+                </div>
+                """
+                folium.GeoJson(
+                    copy.deepcopy(feature),
+                    style_function=lambda x, c=BRIGADIER_COLOR, d=duration: {
+                        'fillColor': c,
+                        'color': '#222222',
+                        'weight': STYLES[d]['weight'],
+                        'fillOpacity': STYLES[d]['fillOpacity'],
+                        'dashArray': STYLES[d]['dashArray'],
+                        'interactive': True
+                    },
+                    highlight_function=lambda x, c=BRIGADIER_COLOR, d=duration: {
+                        'fillColor': c,
+                        'color': '#FF4444',
+                        'weight': STYLES[d]['weight'] + 3,
+                        'fillOpacity': min(STYLES[d]['fillOpacity'] + 0.4, 0.9),
+                        'dashArray': None
+                    },
+                    tooltip=folium.Tooltip(
+                        brig_tooltip,
+                        sticky=True,
+                        style="background-color: white; color: black; font-family: arial; font-size: 12px; padding: 8px; border-radius: 5px; box-shadow: 0 2px 5px rgba(0,0,0,0.3);"
+                    ),
+                    popup=folium.Popup(brig_popup, max_width=250)
+                ).add_to(brigadier_duration_groups[duration])
+
 # Ajouter tous les groupes à la carte dans l'ordre correct (2h en premier pour être en arrière-plan)
 for duration in ['120', '90', '60', '30']:  # Ordre inverse : les derniers ajoutés sont au premier plan
     if duration in ici_duration_groups:
         ici_duration_groups[duration].add_to(m)
         rer_duration_groups[duration].add_to(m)
         bureau_duration_groups[duration].add_to(m)
+        brigadier_duration_groups[duration].add_to(m)
 
 print("   ✅ Isochrones interactifs ajoutés")
 
@@ -623,7 +646,6 @@ for idx, row in df_sorted.iterrows():
 all_stations_group.add_to(m)
 rer_positions_group.add_to(m)
 bureau_positions_group.add_to(m)
-bureau_positions_group.add_to(m)
 
 print("   ✅ Stations interactives ajoutées (sans numéros)")
 
@@ -760,28 +782,6 @@ print("   ✅ Moteur de recherche et bouton de retour ajoutés")
 # CSS personnalisé pour améliorer le contrôle des couches
 custom_css = '''
 <style>
-/* Améliorer la visibilité des différentes durées d'isochrones */
-.leaflet-interactive[class*="isochrone-30min"] {
-    z-index: 400 !important;
-}
-
-.leaflet-interactive[class*="isochrone-60min"] {
-    z-index: 300 !important;
-}
-
-.leaflet-interactive[class*="isochrone-90min"] {
-    z-index: 200 !important;
-}
-
-.leaflet-interactive[class*="isochrone-120min"] {
-    z-index: 100 !important;
-}
-
-/* Style pour les isochrones en surbrillance */
-.leaflet-interactive[class*="isochrone-highlight"] {
-    z-index: 500 !important;
-}
-
 /* Améliorer la lisibilité du contrôle des couches */
 .leaflet-control-layers {
     background: rgba(255, 255, 255, 0.95) !important;
@@ -798,9 +798,9 @@ custom_css = '''
     font-weight: 500 !important;
 }
 
-/* Séparer visuellement les groupes de couches */
+/* Contrôle des couches optimisé */
 .leaflet-control-layers-list {
-    max-height: 600px;
+    max-height: 500px;
     overflow-y: auto;
 }
 </style>
@@ -811,91 +811,7 @@ m.get_root().html.add_child(folium.Element(custom_css))
 # Contrôle des couches amélioré
 folium.LayerControl(collapsed=False).add_to(m)
 
-# JavaScript pour améliorer le contrôle des couches
-layer_control_js = '''
-<script>
-// Améliorer le contrôle des couches d'isochrones
-setTimeout(function() {
-    // S'assurer que les couches sont vraiment indépendantes
-    var map = window[Object.keys(window).find(key => key.startsWith('map_'))];
-    
-    if (map && map.eachLayer) {
-        // Fonction pour gérer l'affichage des couches
-        function updateLayerVisibility() {
-            map.eachLayer(function(layer) {
-                if (layer.feature && layer.feature.properties && layer.feature.properties.duration) {
-                    var duration = layer.feature.properties.duration;
-                    var stationType = 'ici'; // par défaut
-                    
-                    if (layer.feature.properties.station_name) {
-                        var stationName = layer.feature.properties.station_name;
-                        if (stationName.includes('RER')) {
-                            stationType = 'rer';
-                        } else if (stationName.includes('Bureau')) {
-                            stationType = 'bureau';
-                        }
-                    }
-                    
-                    // Vérifier si la couche correspondante est active
-                    var layerName = '';
-                    if (stationType === 'rer') {
-                        layerName = '📻 RER - ' + (duration === '60' ? '1h' : duration + 'min');
-                    } else if (stationType === 'bureau') {
-                        layerName = '🏢 Bureaux - ' + (duration === '60' ? '1h' : duration + 'min');
-                    } else {
-                        layerName = '🎯 Stations ICI - ' + (duration === '60' ? '1h' : duration + 'min');
-                    }
-                    
-                    // Trouver le contrôle correspondant
-                    var controlInputs = document.querySelectorAll('.leaflet-control-layers-selector');
-                    var isLayerVisible = false;
-                    
-                    controlInputs.forEach(function(input) {
-                        var label = input.nextSibling;
-                        if (label && label.textContent && label.textContent.trim() === layerName) {
-                            isLayerVisible = input.checked;
-                        }
-                    });
-                    
-                    // Appliquer la visibilité
-                    if (layer.setStyle) {
-                        if (!isLayerVisible) {
-                            layer.setStyle({opacity: 0, fillOpacity: 0});
-                        } else {
-                            var duration = layer.feature.properties.duration;
-                            var styles = {
-                                '30': {opacity: 1, fillOpacity: 0.4},
-                                '60': {opacity: 1, fillOpacity: 0.2},
-                                '90': {opacity: 1, fillOpacity: 0.15},
-                                '120': {opacity: 1, fillOpacity: 0.1}
-                            };
-                            if (styles[duration]) {
-                                layer.setStyle(styles[duration]);
-                            }
-                        }
-                    }
-                }
-            });
-        }
-        
-        // Écouter les changements dans le contrôle des couches
-        document.addEventListener('change', function(e) {
-            if (e.target.classList.contains('leaflet-control-layers-selector')) {
-                setTimeout(updateLayerVisibility, 100);
-            }
-        });
-        
-        // Application initiale
-        setTimeout(updateLayerVisibility, 1000);
-    }
-}, 2000);
-
-// Log pour debug
-console.log('Layer control script loaded');
-</script>
-'''
-
-# Layer control JavaScript supprimé pour revenir à la fonctionnalité standard
+# JavaScript de contrôle des couches supprimé - utilisation de la fonctionnalité standard Folium
 
 # Bandeau de recherche et instructions
 search_banner_html = '''
@@ -935,7 +851,8 @@ legend_html = '''
         <span style="color: #ff7f00; font-size: 16px;">●</span> Sud Ouest &nbsp;
         <span style="color: #f0e130; font-size: 16px;">●</span> Sud Med<br>
         <span style="color: #a65628; font-size: 16px;">●</span> Paris &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-        <span style="color: #999999; font-size: 16px;">●</span> RER
+        <span style="color: #999999; font-size: 16px;">●</span> RER<br>
+        <span style="color: #00a3a3; font-size: 16px;">●</span> Brigadier <span style="color:#666;">(Paris, Toulouse)</span>
     </div>
     
     <hr style="margin: 10px 0; border: 1px solid #eee;">
